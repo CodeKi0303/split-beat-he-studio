@@ -26,7 +26,7 @@ import {
   CAP_KEY_CHORD,
   CAP_ADC_TUNING,
   CAP_ADC_PAIR,
-  CAP_ADC_PAIR_READ,
+  CAP_ADC_PERSIST,
   CAP_FINE_TRAVEL,
   CAP_CUSTOM_CURVE,
   CAP_POINTER,
@@ -120,6 +120,8 @@ const curveLiveWanted = () => adcTuningSupported() && curvePreviewAvailable() &&
   !(selected >= 7 && compareRightUnsupported);
 const adcTuningSupported = () => connected && !!(info?.capabilities & CAP_ADC_TUNING);
 const adcPairSupported = () => adcTuningSupported() && !!(info?.capabilities & CAP_ADC_PAIR);
+// 0.7.0+: the keyboard keeps the setting and the left half keeps the right half on it.
+const adcPersistSupported = () => adcTuningSupported() && !!(info?.capabilities & CAP_ADC_PERSIST);
 const comparingAdc = () => adcTuningSupported() && selected < 7 && $("diagnosticAdcCompare").checked;
 const selectedHall = new Set([0]), performanceDirty = new Set();
 let noiseDirty = false, noiseTargetKey = "";
@@ -485,7 +487,7 @@ function renderSelection() {
   renderNoiseSettings();
   renderCalibration();
   renderDiagnostics();
-  renderAdcWindows();
+  if (adcTuningSupported()) renderAdcTuning();
   renderMeasurement();
   renderBatch();
   for (let side = 0; side < latest.length; side++) renderPressedKeys(side);
@@ -722,8 +724,6 @@ function controls() {
   const calibrationAllowed =
     connected && !busy && !measuring() && !batchActive();
   $("adcTuning").hidden = !adcTuningSupported();
-  $("readRightAdc").hidden = !adcTuningSupported() || !(info?.capabilities & CAP_ADC_PAIR_READ);
-  $("readRightAdc").disabled = !mutable || !latest[0] || latest[0].output_enabled || !latest[1]?.fresh;
   $("adcCompareOption").hidden = !adcTuningSupported() || selected >= 7;
   $("adcCompareLegend").hidden = !comparingAdc();
   $("applyAdcTuning").disabled = !mutable || !adcPairSupported() || !latest[0] || !latest[1]?.fresh;
@@ -873,7 +873,6 @@ function clearTelemetry() {
   telemetry.clear();
   adcComparison = [];
   adcApplied = [null, null];
-  renderAdcWindows();
   measure.reset();
   drawnMeasurement = null;
   calStage = null;
@@ -1179,40 +1178,28 @@ $("applyCurve").onclick = () => {
   });
 };
 const adcWindowLabel = (window) => window === 1 ? "Raw" : `${window}프레임`;
-function renderAdcWindows() {
-  const rows = CONTROLS.filter((control) => control.type === "hall" && control.side === 0).map((control, key) => {
-    const row = document.createElement("tr");
-    const label = document.createElement("th");
-    label.scope = "row";
-    label.textContent = `Hall ${key + 1}`;
-    row.append(label);
-    for (const [side, state] of adcApplied.entries()) {
-      const cell = document.createElement("td");
-      // Firmware through v0.3.35 reported zero for the mixed boot profile.
-      const id = side * 7 + key;
-      cell.textContent = `${inputBindingLabel(id, profile?.bindings)} · ${state ? adcWindowLabel(state.window || (key === 4 ? 8 : 1)) : "미확인"}`;
-      cell.title = mappedInputLabel(id);
-      row.append(cell);
-    }
-    return row;
-  });
-  $("adcWindowsByKey").replaceChildren(...rows);
+// One setting for both halves. On 0.7.0+ the left's value is the right's value
+// too once the keyboard reports the right half confirmed (STATUS right_adc_pending).
+function renderAdcTuning() {
+  const state = adcApplied[0];
+  $("adcTuningNote").textContent = adcPersistSupported()
+    ? "왼쪽과 오른쪽 키보드에 같은 값이 적용됩니다. ‘키보드에 저장’을 누르면 전원을 켤 때와 오른쪽을 다시 연결할 때마다 자동으로 적용됩니다."
+    : "왼쪽과 오른쪽 키보드에 같은 값이 적용됩니다. 이 펌웨어는 값을 저장하지 않아 전원을 다시 켜면 기본값(이동평균 8)으로 돌아갑니다. 펌웨어 0.7.0부터 저장됩니다.";
+  if (!state) { $("adcTuningResult").textContent = ""; return; }
+  const value = `${state.rate / 1000} kHz${state.window ? ` · ${adcWindowLabel(state.window)}` : ""}`;
+  let where;
+  if (adcPersistSupported()) where = !latest[1]?.fresh ? "오른쪽 연결 대기" : latest[0]?.right_adc_pending ? "오른쪽 키보드에 맞추는 중" : "양쪽";
+  else where = adcApplied[1] ? "양쪽 마지막 적용" : "왼쪽";
+  $("adcTuningResult").textContent = `${where} · ${value}`;
 }
 function showAdcTuning(state, paired = false) {
   const { rate, window } = state;
   adcApplied[0] = state;
-  if (paired) adcApplied[1] = state;
+  adcApplied[1] = paired || adcPersistSupported() ? state : null;
   $("adcScanRate").value = String(rate);
   $("adcWindow").value = String(window || 1);
-  $("adcTuningResult").textContent = `${paired ? "좌우 마지막 적용" : "왼쪽"} · ${rate / 1000} kHz${window ? ` · ${adcWindowLabel(window)}` : ""}`;
-  renderAdcWindows();
+  renderAdcTuning();
 }
-$("readRightAdc").onclick = () => action(async () => {
-  adcApplied[1] = null;
-  renderAdcWindows();
-  adcApplied[1] = await client.adcTuning(undefined, undefined, { paired: true });
-  renderAdcWindows();
-}, "오른쪽 ADC 적용값 확인 완료");
 $("applyAdcTuning").onclick = () => action(async () => {
   let applied;
   try {
@@ -1222,15 +1209,16 @@ $("applyAdcTuning").onclick = () => action(async () => {
     applied = await client.adcTuning(Number($("adcScanRate").value), Number($("adcWindow").value), { paired: true });
   } catch (error) {
     adcApplied.fill(null);
-    renderAdcWindows();
-    $("adcTuningResult").textContent = "좌우 적용을 확인하지 못했습니다. 오른쪽 연결을 확인하고 다시 적용하세요.";
+    $("adcTuningResult").textContent = "양쪽 적용을 확인하지 못했습니다. 오른쪽 연결을 확인하고 다시 적용하세요.";
     throw error;
   }
   telemetry.clear();
   adcComparison = [];
   showAdcTuning(applied, true);
   infoView(await client.info());
-}, "ADC 설정 적용 완료");
+}, () => adcPersistSupported()
+  ? "ADC 설정 적용 완료 · 양쪽에 적용했습니다. 다음 전원에도 쓰려면 ‘키보드에 저장’을 누르세요."
+  : "ADC 설정 적용 완료 · 양쪽에 적용했습니다. 전원을 다시 켜면 기본값으로 돌아갑니다.");
 function hallTravelLabel(id) {
   const status = latest[INPUTS[id].side];
   if (!status) return "Hall";
@@ -1248,10 +1236,9 @@ function renderPressedKeys(side) {
 }
 function renderStatus(side, s) {
   latest[side] = s;
-  if (!s.fresh && adcApplied[side] && side === 1) {
-    adcApplied[side] = null;
-    renderAdcWindows();
-  }
+  // Older firmware: a right half that reconnects runs its defaults until applied again.
+  if (!s.fresh && adcApplied[side] && side === 1 && !adcPersistSupported()) adcApplied[side] = null;
+  if (adcTuningSupported()) renderAdcTuning();
   if (
     s.calibration_state > 0 &&
     s.calibration_key < 14 &&
@@ -1372,7 +1359,9 @@ function outputHeldOff() {
 }
 function outputErrorMessage(error) {
   if (error?.message === "BUSY")
-    return "오른쪽 보드 연결이 한 번 끊긴 뒤라 펌웨어가 좌우 ADC 설정 확인을 기다리고 있습니다. 센서 진단/설정의 ADC 설정에서 '좌우에 적용'을 한 번 누른 뒤 다시 켜세요.";
+    return adcPersistSupported()
+      ? "키보드가 오른쪽에 스캔레이트·이동평균을 맞추는 중입니다. 오른쪽 케이블을 확인하고 잠시 뒤 다시 켜세요."
+      : "오른쪽 보드 연결이 한 번 끊긴 뒤라 펌웨어가 좌우 ADC 설정 확인을 기다리고 있습니다. 센서 진단/설정의 스캔레이트 · 이동평균에서 '적용'을 한 번 누른 뒤 다시 켜세요.";
   if (error?.message === "NOT_READY")
     return uncalibratedHall().length
       ? `보정하지 않은 Hall 키가 ${uncalibratedHall().length}개 있어 출력을 켤 수 없습니다. 캘리브레이션에서 보정하세요.`
@@ -1407,7 +1396,7 @@ async function action(fn, message) {
   controls();
   try {
     await fn();
-    if (message) log(message);
+    if (message) log(typeof message === "function" ? message() : message);
   } catch (e) {
     log(e.message, true);
   } finally {

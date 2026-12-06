@@ -77,7 +77,6 @@ DemoTransport.prototype.command = function(op, payload) {
   assert.equal(await page.locator("#keyTitle").textContent(), "Y · 왼쪽 Hall 2 캘리브레이션");
   assert.equal(await page.locator("#batch-key-1 span").textContent(), "Y · 왼쪽 Hall 2");
   await nav("diagnostics");
-  assert.match(await page.locator("#adcWindowsByKey tr").nth(1).textContent(), /Y/);
   await page.locator("#baseline").click();
   await page.waitForFunction(() => !document.querySelector("#measurePress").disabled);
   assert.match(await page.locator("#measureState").textContent(), /Y · 왼쪽 Hall 2 하나만/);

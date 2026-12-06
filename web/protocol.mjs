@@ -60,6 +60,9 @@ export const CAP_PROFILES = 0x1000000;
 export const CAP_FIXED_RELEASE = 0x02000000;
 // 0.6.0+: immutable Owlab Ti HE physical model (curve_id 3).
 export const CAP_WISH_CURVE = 0x04000000;
+// Firmware 0.7.0: SAVE keeps the scan rate and moving average, and the left half
+// applies them to the right half by itself after boot and after a link loss.
+export const CAP_ADC_PERSIST = 0x08000000;
 export const PROFILE_COUNT = 4;
 export const PROFILE_NAME_BYTES = 16;
 export const PROFILE_KEY_FLAGS = 0x02 | 0x08;
@@ -672,6 +675,7 @@ export function decodeStatus(p, legacy = false) {
   d.fresh = Boolean(p[45] & 2);
   d.dirty = Boolean(p[45] & 4);
   d.stored_valid = Boolean(p[45] & 8);
+  d.right_adc_pending = Boolean(p[45] & 16);
   d.calibration_key = p[46];
   d.calibration_state = p[47];
   d.pressed_mask = v.getUint32(48, true);

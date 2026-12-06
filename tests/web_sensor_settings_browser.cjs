@@ -21,7 +21,7 @@ const { installStudioTestHid } = require("./studio-browser-hid.cjs");
     await page.goto(process.env.C77_WEB_URL || "http://127.0.0.1:8888/");
     await installStudioTestHid(page);
     await page.evaluate(async () => {
-      const { OP, CAP_ADC_TUNING, CAP_ADC_PAIR, CAP_ADC_PAIR_READ } = await import("./protocol.mjs");
+      const { OP, CAP_ADC_TUNING, CAP_ADC_PAIR, CAP_ADC_PAIR_READ, CAP_ADC_PERSIST } = await import("./protocol.mjs");
       const requestMock = navigator.hid.requestDevice;
       navigator.hid.requestDevice = async (...args) => {
         const devices = await requestMock(...args);
@@ -62,9 +62,11 @@ const { installStudioTestHid } = require("./studio-browser-hid.cjs");
             return result;
           }
           const result = command(op, payload);
+          // Firmware 0.7.0 STATUS bit 4: the right half is not yet on the left's ADC tuning.
+          if (op === OP.STATUS && window.__rightAdcPending) result[45] |= 16;
           if (op === OP.INFO) {
             const view = new DataView(result.buffer, result.byteOffset, result.byteLength);
-            view.setUint32(16, view.getUint32(16, true) | CAP_ADC_TUNING | CAP_ADC_PAIR | CAP_ADC_PAIR_READ, true);
+            view.setUint32(16, view.getUint32(16, true) | CAP_ADC_TUNING | CAP_ADC_PAIR | CAP_ADC_PAIR_READ | CAP_ADC_PERSIST, true);
             result[2] = 37;
           }
           return result;
@@ -205,6 +207,17 @@ const { installStudioTestHid } = require("./studio-browser-hid.cjs");
     assert.equal(adcState.commands[writeIndex].enabled, false);
     assert(onIndex > writeIndex && adcState.enabled === true, "the user's output ON is restored after the write");
     assertSafe({ ...adcState, enabled: false, commands: adcState.commands.slice(0, onIndex) });
+    // One setting for both halves: no right-only readout, and 0.7.0 explains saving.
+    assert.equal(await page.locator("#adcTuningResult").textContent(), "양쪽 · 32 kHz · 4프레임");
+    assert.match(await page.locator("#adcTuningNote").textContent(), /키보드에 저장.*자동으로 적용/);
+    assert.equal(await page.locator("#readRightAdc").count(), 0);
+    assert.equal(await page.locator("#adcWindowsByKey").count(), 0);
+    assert.equal(await page.locator("#applyAdcTuning").textContent(), "적용");
+    assert.match(await page.locator("#log").textContent(), /다음 전원에도 쓰려면 ‘키보드에 저장’/);
+    await page.evaluate(() => { window.__rightAdcPending = true; });
+    await page.waitForFunction(() => document.querySelector("#adcTuningResult").textContent === "오른쪽 키보드에 맞추는 중 · 32 kHz · 4프레임");
+    await page.evaluate(() => { window.__rightAdcPending = false; });
+    await page.waitForFunction(() => document.querySelector("#adcTuningResult").textContent === "양쪽 · 32 kHz · 4프레임");
     // Return to the earlier output-off state for the remaining checks.
     await page.locator("#outputOff").click();
     await page.waitForFunction(() => document.querySelector("#outputState").textContent === "출력 꺼짐");
